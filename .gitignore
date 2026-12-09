@@ -1,0 +1,5 @@
+/.idea/
+/.venv/
+/.ritrova-data/
+/config.server.ini
+__pycache__/

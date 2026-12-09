@@ -6,6 +6,30 @@ Ritrova 是一个面向个人笔记和生活档案的知识库项目。项目计
 
 项目目前处于筹备阶段。首版由 Web 前端、RAG 服务和 Agent 服务组成。两个后端服务使用 Python，可以独立构建和部署。
 
+## 本地试传 PDF
+
+在项目根目录启动 FastAPI 后端（Python 3.10 或更新版本）。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r rag/requirements.txt
+.venv/bin/python -m uvicorn rag.app:create_app --factory --port 8000
+```
+
+在另一个终端从项目根目录启动静态前端。
+
+```bash
+python3 -m http.server 3000 --bind 127.0.0.1 --directory web
+```
+
+打开 [上传页面](http://127.0.0.1:3000/)，分别选择 `alice` 和 `bob`，上传同一个 PDF。默认上限为 20 MB。成功后可以在 `.ritrova-data/uploads/alice/` 和 `.ritrova-data/uploads/bob/` 找到各自的副本，文件以文档 ID 命名。原文件名、文档归属和 `pending` 导入任务保存在 `.ritrova-data/ritrova.sqlite3`。
+
+`POST /documents` 接收 `multipart/form-data` 的 `file` 字段，通过 `Authorization: Bearer <上传密钥>` 确认用户，成功返回 `201`、文档 ID 和任务 ID。本地测试密钥来自 `config.ini` 的 `[local.users]`。接口定义与在线调试见 [FastAPI 接口文档](http://127.0.0.1:8000/docs)。
+
+本地与服务器路径都由 `config.ini` 配置。`[app]` 的 `profile` 选择 `local` 或 `server`，相应配置段的 `data_dir` 控制原文件和数据库的位置。相对路径以配置文件所在目录为基准。
+
+前端从 `web/config.json` 读取 `apiBaseUrl`。前后端使用不同域名或端口时，在后端当前配置段的 `web_origins` 填入允许的前端来源，多个来源用逗号分隔。来源包括协议和域名，使用自定义端口时也要写端口。
+
 ## 首版试用
 
 首版采用邀请制。受邀用户登录后，可管理并查询自己的资料。
@@ -14,8 +38,8 @@ Ritrova 是一个面向个人笔记和生活档案的知识库项目。项目计
 
 ## 服务架构
 
-- **Web 前端。** 提供对话界面、导入进度和引用预览。常规问答和资料管理调用 RAG 服务，跨文件任务交给 Agent 服务。
-- **RAG 服务。** 负责文档导入、索引更新、检索问答和原文引用，统一管理 SQLite、Milvus Lite 和原始文件目录。
+- **Web 前端。** 独立打包和发布，提供对话界面、导入进度和引用预览。常规问答和资料管理调用 RAG 服务，跨文件任务交给 Agent 服务。
+- **RAG 服务。** 通过 FastAPI 提供接口，负责文档导入、索引更新、检索问答和原文引用，统一管理 SQLite、Milvus Lite 和原始文件目录。
 - **Agent 服务。** 负责拆解与编排跨文件任务。通过内部 API 调用 RAG 服务的资料搜索、原文读取和文件列表工具，汇总结果并附上出处。
 
 ## RAG 技术方案
@@ -25,13 +49,25 @@ Ritrova 是一个面向个人笔记和生活档案的知识库项目。项目计
 
 ## 部署
 
-使用 Docker Compose 将 Web 前端、RAG 服务和 Agent 服务作为三个独立容器部署到同一台自托管 Linux 服务器。首版 RAG 服务以单进程运行，挂载原始文件目录并持久化 SQLite 数据库和 Milvus Lite 索引。
+当前上传功能的 Web 前端和 RAG 服务可独立构建镜像。
+
+```bash
+docker build -t ritrova-web ./web
+docker build -t ritrova-rag ./rag
+```
+
+- **前端镜像**由 Nginx 提供静态文件。将部署版 `config.json` 挂载到 `/usr/share/nginx/html/config.json`，其中 `apiBaseUrl` 填浏览器可访问的后端 HTTPS 地址。
+- **后端镜像**在容器内监听 `8000`。将独立的 `config.server.ini` 挂载到 `/etc/ritrova/config.ini`，设置 `profile = server`、`[server]` 的 `data_dir` 和 `web_origins`，并将持久化卷挂载到 `data_dir`。在 `[server.users]` 为每个用户配置独立密钥，可用 `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` 生成。对外入口提供 HTTPS，服务器上传页通过密钥识别用户。
+
+首版计划使用 Docker Compose 将 Web、RAG 和 Agent 作为三个独立容器部署到同一台自托管 Linux 服务器。RAG 服务单进程运行，持久化原始文件、SQLite 数据库和 Milvus Lite 索引。
 
 ## 开发路线
 
 1. **RAG 服务。** 接通本地 Markdown 和带文本层的 PDF，用 SQLite 管理文档和入库任务，用 Milvus Lite 建立向量索引，完成问答与原文引用。
 2. **邀请试用。** 接入 Web 前端和独立的 Agent 服务，完成邀请登录、按用户隔离资料和跨文件行程整理，通过 Docker Compose 部署三个组件。
 3. **移动端 App。** Web 版稳定后，考虑将问答和原文查看做成移动端 App，复用后端 API，并评估上架发布。
+
+具体任务和验收标准见[开发计划](docs/development-plan.md)，已完成的工作、验证结果和待解决的问题见[开发日志](docs/development-log.md)。
 
 ## 数据与存储
 

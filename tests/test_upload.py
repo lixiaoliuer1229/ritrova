@@ -1,0 +1,117 @@
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from rag.app import ROOT, create_app
+
+
+PDF = b"%PDF-1.4\n%%EOF\n"
+SERVER_TOKEN = "test-server-token-with-32-characters"
+
+
+class UploadTest(unittest.TestCase):
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
+        self.config = self.root / "config.ini"
+        self.settings = (ROOT / "config.ini").read_text(encoding="utf-8").replace("max_file_mib = 20", "max_file_mib = 1")
+        self.config.write_text(self.settings, encoding="utf-8")
+        self.data_dir = self.root / ".ritrova-data"
+        self.client = TestClient(create_app(self.config))
+
+    def upload(self, token="ritrova-local-alice", content=PDF, filename="行程.pdf"):
+        return self.client.post(
+            "/documents", files={"file": (filename, content, "application/pdf")},
+            headers={"Authorization": f"Bearer {token}"} if token else {},
+        )
+
+    def test_api_contract_and_frontend_origin(self):
+        self.assertEqual(self.client.get("/").status_code, 404)
+        headers = {"Origin": "http://127.0.0.1:3000"}
+        settings = self.client.get("/upload-settings", headers=headers)
+        self.assertEqual(settings.headers["access-control-allow-origin"], headers["Origin"])
+        self.assertEqual(settings.json()["demo_users"]["alice"], "ritrova-local-alice")
+        preflight = self.client.options("/documents", headers={
+            **headers, "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization",
+        })
+        self.assertEqual(preflight.status_code, 200)
+        self.assertIn("authorization", preflight.headers["access-control-allow-headers"].lower())
+        upload = self.client.get("/openapi.json").json()["paths"]["/documents"]["post"]
+        self.assertIn("multipart/form-data", upload["requestBody"]["content"])
+        self.assertEqual(upload["security"], [{"HTTPBearer": []}])
+
+    def test_same_filename_is_kept_separately_per_user(self):
+        uploads = [self.upload(), self.upload(), self.upload("ritrova-local-bob")]
+        self.assertEqual([response.status_code for response in uploads], [201, 201, 201])
+        ids = {response.json()["document_id"] for response in uploads}
+        self.assertEqual(len(ids), 3)
+        for response, owner in zip(uploads, ("alice", "alice", "bob")):
+            document = response.json()
+            self.assertEqual(document["user_id"], owner)
+            path = self.data_dir / "uploads" / owner / (document["document_id"] + ".pdf")
+            self.assertEqual(path.read_bytes(), PDF)
+
+        create_app(self.config)
+        with closing(sqlite3.connect(self.data_dir / "ritrova.sqlite3")) as connection:
+            rows = connection.execute("""
+                SELECT owner_id, filename, status FROM documents
+                JOIN import_jobs ON documents.id = import_jobs.document_id
+                ORDER BY owner_id
+            """).fetchall()
+        self.assertEqual(rows, [("alice", "行程.pdf", "pending")] * 2 + [("bob", "行程.pdf", "pending")])
+
+    def test_invalid_uploads_create_no_files(self):
+        self.assertEqual(self.upload(None).status_code, 401)
+        self.assertEqual(self.upload("wrong-key").status_code, 401)
+        headers = {"Authorization": "Bearer ritrova-local-alice"}
+        self.assertEqual(self.client.post("/documents", headers=headers).status_code, 400)
+        self.assertEqual(self.client.post("/documents", headers=headers,
+                         files=[("file", ("one.pdf", PDF)), ("file", ("two.pdf", PDF))]).status_code, 400)
+        self.assertEqual(self.upload(content=b"").status_code, 400)
+        self.assertEqual(self.upload(content=b"text").status_code, 415)
+        self.assertEqual(self.upload(content=PDF + b" " * 1024 * 1024).status_code, 413)
+        self.assertEqual(self.upload(content=PDF + b" " * 2 * 1024 * 1024).status_code, 413)
+        self.assertFalse((self.data_dir / "uploads").exists())
+
+    def test_failed_job_insert_rolls_back_upload(self):
+        with closing(sqlite3.connect(self.data_dir / "ritrova.sqlite3")) as connection:
+            connection.executescript("""
+                CREATE TRIGGER reject_job BEFORE INSERT ON import_jobs
+                BEGIN SELECT RAISE(ABORT, 'test failure'); END;
+            """)
+            with self.assertLogs("rag.app", level="ERROR"):
+                self.assertEqual(self.upload().status_code, 500)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM documents").fetchone(), (0,))
+        self.assertEqual(list((self.data_dir / "uploads" / "alice").iterdir()), [])
+
+    def test_server_profile_uses_its_own_path_and_users(self):
+        server_dir = self.root / "server-data"
+        self.config.write_text(
+            self.settings.replace("profile = local", "profile = server")
+            .replace("data_dir = /var/lib/ritrova", f"data_dir = {server_dir}"), encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, r"server\.users"):
+            create_app(self.config)
+        with self.config.open("a", encoding="utf-8") as config:
+            config.write(f"carol = {SERVER_TOKEN}\n")
+
+        self.client = TestClient(create_app(self.config))
+        upload_settings = self.client.get("/upload-settings")
+        self.assertEqual(upload_settings.json(), {"max_file_mib": 1, "demo_users": {}})
+        self.assertNotIn(SERVER_TOKEN, upload_settings.text)
+        self.assertEqual(self.upload().status_code, 401)
+        result = self.upload(SERVER_TOKEN, filename="../../行程.pdf")
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json()["filename"], "行程.pdf")
+        saved = server_dir / "uploads" / "carol" / (result.json()["document_id"] + ".pdf")
+        self.assertEqual(saved.read_bytes(), PDF)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>上传文件 · Ritrova 回页</title>
+  <link rel="stylesheet" href="static/upload.css">
+  <script src="static/upload.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Ritrova <span lang="zh-CN">回页</span></div>
+  </header>
+  <main>
+    <h1>上传文件</h1>
+    <form id="upload-form" method="post" enctype="multipart/form-data">
+      <fieldset aria-label="上传文件" disabled>
+        <label for="credential">上传密钥</label>
+        <input id="credential" type="password" required autocomplete="off" spellcheck="false">
+
+        <label class="file-picker" for="file">
+          <input id="file" name="file" type="file" accept=".pdf,application/pdf" aria-describedby="file-hint" required>
+          <span class="file-mark" aria-hidden="true"></span>
+          <span id="file-label">选择 PDF 文件</span>
+          <span id="file-hint">每次一个文件</span>
+        </label>
+
+        <footer class="form-actions">
+          <button type="submit">上传文件</button>
+        </footer>
+      </fieldset>
+      <noscript>请启用 JavaScript 后上传文件。</noscript>
+    </form>
+    <div id="feedback" role="status" aria-atomic="true"></div>
+  </main>
+</body>
+</html>
