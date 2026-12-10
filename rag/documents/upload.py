@@ -1,7 +1,7 @@
+"""验证 PDF 并协调原件落盘、文档登记和导入任务创建。"""
+
 import logging
 import os
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
@@ -11,10 +11,13 @@ from uuid import uuid4
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel
 
+from rag.storage.sqlite.database import DatabaseWriteError, register_pending_import
+
 
 LOGGER = logging.getLogger(__name__)
 
 
+# 描述上传成功后返回的文档和待导入任务。
 class UploadedDocument(BaseModel):
     document_id: str
     job_id: str
@@ -32,6 +35,7 @@ def store_document(
     max_file_bytes: int,
     max_size_message: str,
 ) -> UploadedDocument:
+    """保存已认证用户的 PDF，并在原件就绪后提交数据库记录。"""
     filename = upload.filename.replace("\\", "/").rsplit("/", 1)[-1]
     size = upload.file.seek(0, os.SEEK_END)
     upload.file.seek(0)
@@ -53,20 +57,18 @@ def store_document(
         with NamedTemporaryFile(dir=destination.parent, delete=False) as staging:
             staging_path = Path(staging.name)
             copyfileobj(upload.file, staging)
-        with closing(sqlite3.connect(database)) as connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            with connection:
-                connection.execute(
-                    "INSERT INTO documents (id, owner_id, filename, relative_path, size_bytes) VALUES (?, ?, ?, ?, ?)",
-                    (document_id, owner, filename, relative_path.as_posix(), size),
-                )
-                connection.execute(
-                    "INSERT INTO import_jobs (id, document_id, status) VALUES (?, ?, 'pending')",
-                    (job_id, document_id),
-                )
-                staging_path.replace(destination)
-                published = True
-    except (OSError, sqlite3.Error) as error:
+        with register_pending_import(
+            database,
+            document_id=document_id,
+            owner_id=owner,
+            filename=filename,
+            relative_path=relative_path.as_posix(),
+            size_bytes=size,
+            job_id=job_id,
+        ):
+            staging_path.replace(destination)
+            published = True
+    except (OSError, DatabaseWriteError) as error:
         if published:
             destination.unlink(missing_ok=True)
         LOGGER.exception("Could not store document %s", document_id)

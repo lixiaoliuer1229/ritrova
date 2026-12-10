@@ -1,8 +1,11 @@
+"""通过 API 验证 PDF 上传、用户隔离和存储回滚。"""
+
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -15,6 +18,7 @@ SERVER_TOKEN = "test-server-token-with-32-characters"
 
 class UploadTest(unittest.TestCase):
     def setUp(self):
+        """为每个测试启动独立应用，并使用临时目录存储数据。"""
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         self.root = Path(temp_dir.name)
@@ -25,12 +29,14 @@ class UploadTest(unittest.TestCase):
         self.client = TestClient(create_app(self.config))
 
     def upload(self, token="ritrova-local-alice", content=PDF, filename="行程.pdf"):
+        """用可覆盖的密钥、内容和文件名提交测试文件。"""
         return self.client.post(
             "/documents", files={"file": (filename, content, "application/pdf")},
             headers={"Authorization": f"Bearer {token}"} if token else {},
         )
 
     def test_api_contract_and_frontend_origin(self):
+        """检查前端的跨域请求和 OpenAPI 中的上传接口约定。"""
         self.assertEqual(self.client.get("/").status_code, 404)
         headers = {"Origin": "http://127.0.0.1:3000"}
         settings = self.client.get("/upload-settings", headers=headers)
@@ -47,6 +53,7 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(upload["security"], [{"HTTPBearer": []}])
 
     def test_same_filename_is_kept_separately_per_user(self):
+        """确认同名 PDF 各自落盘，重启应用后仍有独立的记录。"""
         uploads = [self.upload(), self.upload(), self.upload("ritrova-local-bob")]
         self.assertEqual([response.status_code for response in uploads], [201, 201, 201])
         ids = {response.json()["document_id"] for response in uploads}
@@ -67,6 +74,7 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(rows, [("alice", "行程.pdf", "pending")] * 2 + [("bob", "行程.pdf", "pending")])
 
     def test_invalid_uploads_create_no_files(self):
+        """检查上传校验返回的状态码，确认无效请求不会落盘。"""
         self.assertEqual(self.upload(None).status_code, 401)
         self.assertEqual(self.upload("wrong-key").status_code, 401)
         headers = {"Authorization": "Bearer ritrova-local-alice"}
@@ -80,6 +88,7 @@ class UploadTest(unittest.TestCase):
         self.assertFalse((self.data_dir / "uploads").exists())
 
     def test_failed_job_insert_rolls_back_upload(self):
+        """模拟导入任务写入失败，检查文档记录和临时文件已清理。"""
         with closing(sqlite3.connect(self.data_dir / "ritrova.sqlite3")) as connection:
             connection.executescript("""
                 CREATE TRIGGER reject_job BEFORE INSERT ON import_jobs
@@ -90,7 +99,18 @@ class UploadTest(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM documents").fetchone(), (0,))
         self.assertEqual(list((self.data_dir / "uploads" / "alice").iterdir()), [])
 
+    def test_failed_file_publish_rolls_back_document_and_job(self):
+        """模拟原件落盘失败，确认事务回滚两条记录并清理暂存文件。"""
+        with patch.object(Path, "replace", side_effect=OSError("test publish failure")):
+            with self.assertLogs("rag.documents.upload", level="ERROR"):
+                self.assertEqual(self.upload().status_code, 500)
+        with closing(sqlite3.connect(self.data_dir / "ritrova.sqlite3")) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM documents").fetchone(), (0,))
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM import_jobs").fetchone(), (0,))
+        self.assertEqual(list((self.data_dir / "uploads" / "alice").iterdir()), [])
+
     def test_server_profile_uses_its_own_path_and_users(self):
+        """检查服务器环境使用独立配置、密钥和文件目录。"""
         server_dir = self.root / "server-data"
         self.config.write_text(
             self.settings.replace("profile = local", "profile = server")

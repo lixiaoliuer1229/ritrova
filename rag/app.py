@@ -1,8 +1,8 @@
+"""配置并启动 RAG API，管理鉴权和上传路由。"""
+
 import configparser
 import os
 import re
-import sqlite3
-from contextlib import closing
 from hmac import compare_digest
 from pathlib import Path
 from typing import Annotated
@@ -20,18 +20,21 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from rag.documents.upload import UploadedDocument, store_document
+from rag.storage.sqlite.database import initialize_database
 
 
 ROOT = Path(__file__).resolve().parent.parent
 BEARER = HTTPBearer(auto_error=False)
 
 
+# 提供上传限制和仅本地环境可见的演示用户。
 class UploadSettings(BaseModel):
     max_file_mib: int
     demo_users: dict[str, str]
 
 
 def create_app(config_file=None):
+    """从指定配置构建应用，并初始化当前环境的数据库。"""
     config_path = Path(config_file or os.environ.get("RITROVA_CONFIG") or ROOT / "config.ini").resolve()
     settings = configparser.ConfigParser(interpolation=None)
     settings.optionxform = str
@@ -58,25 +61,7 @@ def create_app(config_file=None):
     data_dir = (config_path.parent / settings[profile]["data_dir"]).resolve()
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = data_dir / "ritrova.sqlite3"
-    with closing(sqlite3.connect(database)) as connection:
-        connection.executescript("""
-            CREATE TABLE IF NOT EXISTS documents (
-                id TEXT PRIMARY KEY,
-                owner_id TEXT NOT NULL,
-                filename TEXT NOT NULL,
-                relative_path TEXT NOT NULL UNIQUE,
-                size_bytes INTEGER NOT NULL,
-                version INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS import_jobs (
-                id TEXT PRIMARY KEY,
-                document_id TEXT NOT NULL REFERENCES documents(id),
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-        """)
+    initialize_database(database)
 
     max_file_bytes = max_file_mib * 1024 * 1024
     max_size_message = f"文件大小不能超过 {max_file_mib} MB。"
@@ -93,16 +78,19 @@ def create_app(config_file=None):
 
     @app.get("/upload-settings")
     async def upload_settings(response: Response) -> UploadSettings:
+        # 演示用户只在本地提供，响应中可能包含本地测试密钥。
         response.headers["Cache-Control"] = "no-store"
         return UploadSettings(max_file_mib=max_file_mib, demo_users=users if profile == "local" else {})
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, error: StarletteHTTPException):
+        """按前端约定返回错误消息并传递原有响应头。"""
         message = max_size_message if error.status_code == 413 else error.detail
         return JSONResponse({"error": message}, status_code=error.status_code, headers=error.headers)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
+        """为上传表单保留专用提示，其余请求使用默认校验响应。"""
         if request.scope.get("endpoint") is upload_document:
             return JSONResponse({"error": "请选择一个 PDF 文件。"}, status_code=400)
         return await request_validation_exception_handler(request, error)
@@ -110,6 +98,7 @@ def create_app(config_file=None):
     async def authenticated_user(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(BEARER)],
     ) -> str:
+        """验证 Bearer 密钥并返回后端认定的文档所有者。"""
         if credentials:
             token = credentials.credentials.encode()
             for user, secret in users.items():
@@ -128,6 +117,7 @@ def create_app(config_file=None):
         file: Annotated[UploadFile, File(description="单个 PDF 文件")],
         owner: Annotated[str, Depends(authenticated_user)],
     ) -> UploadedDocument:
+        # 确认表单只包含一个文件，再把同步文件和数据库操作交给线程池。
         form = await request.form()
         if not file.filename or sum(isinstance(value, FormUploadFile) for _, value in form.multi_items()) != 1:
             raise HTTPException(400, "请选择一个 PDF 文件。")
