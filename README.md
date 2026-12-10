@@ -49,7 +49,22 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory web
 
 ## 部署
 
-当前上传功能的 Web 前端和 RAG 服务可独立构建镜像。
+当前上传功能通过 Docker Compose 启动 Web 和 RAG 两个容器。在服务器上从 `config.ini` 复制 `config.server.ini`，设置 `profile = server`，为 `[server.users]` 中的每位用户配置独立密钥，可用 `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` 生成。保留 `[server]` 中的 `data_dir = /var/lib/ritrova`，Compose 会在该路径挂载存放原文件和 SQLite 的持久卷。
+
+```bash
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Web 默认绑定服务器的 `127.0.0.1:8390`，可用 `RITROVA_WEB_PORT` 选择其他端口。Web 在同一来源下通过 `/api/` 转发上传请求，RAG 服务使用 Compose 内部网络。服务器上的 HTTPS 入口可将流量转发至 `127.0.0.1:8390`。上传页使用服务端配置的密钥识别用户。
+
+若服务器拉取 Nginx 基础镜像超时，可以从 Debian 官方软件源安装 Nginx 后构建 Web 镜像。
+
+```bash
+docker compose -f compose.yaml -f compose.debian.yaml up -d --build --wait
+```
+
+两个服务的镜像也可分别构建。
 
 ```bash
 docker build -t ritrova-web ./web
@@ -57,7 +72,7 @@ docker build -t ritrova-rag ./rag
 ```
 
 - **前端镜像**由 Nginx 提供静态文件。将部署版 `config.json` 挂载到 `/usr/share/nginx/html/config.json`，其中 `apiBaseUrl` 填浏览器可访问的后端 HTTPS 地址。
-- **后端镜像**在容器内监听 `8000`。将独立的 `config.server.ini` 挂载到 `/etc/ritrova/config.ini`，设置 `profile = server`、`[server]` 的 `data_dir` 和 `web_origins`，并将持久化卷挂载到 `data_dir`。在 `[server.users]` 为每个用户配置独立密钥，可用 `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` 生成。对外入口提供 HTTPS，服务器上传页通过密钥识别用户。
+- **后端镜像**在容器内监听 `8000`。将独立的 `config.server.ini` 挂载到 `/etc/ritrova/config.ini`，并将持久卷挂到其中的 `data_dir`。当前端和后端使用不同来源时，在 `[server]` 的 `web_origins` 填允许的前端来源。
 
 首版计划使用 Docker Compose 将 Web、RAG 和 Agent 作为三个独立容器部署到同一台自托管 Linux 服务器。RAG 服务单进程运行，持久化原始文件、SQLite 数据库和 Milvus Lite 索引。
 

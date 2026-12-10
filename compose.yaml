@@ -1,0 +1,35 @@
+name: ritrova
+
+services:
+  web:
+    build: ./web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RITROVA_WEB_PORT:-8390}:80"
+    volumes:
+      - ./web/compose-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./web/compose-config.json:/usr/share/nginx/html/config.json:ro
+    depends_on:
+      rag:
+        condition: service_healthy
+
+  rag:
+    build: ./rag
+    restart: unless-stopped
+    command: ["uvicorn", "app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--root-path", "/api"]
+    volumes:
+      - type: bind
+        source: ./config.server.ini
+        target: /etc/ritrova/config.ini
+        read_only: true
+        bind:
+          create_host_path: false
+      - rag-data:/var/lib/ritrova
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/upload-settings', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  rag-data:

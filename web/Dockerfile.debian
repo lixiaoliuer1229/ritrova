@@ -1,0 +1,12 @@
+FROM python:3.12-slim
+
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=2 update \
+    && apt-get install -y --no-install-recommends nginx-light \
+    && rm -f /etc/nginx/sites-enabled/default \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY index.html config.json /usr/share/nginx/html/
+COPY static/ /usr/share/nginx/html/static/
+
+CMD ["nginx", "-g", "daemon off;"]
