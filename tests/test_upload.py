@@ -85,7 +85,7 @@ class UploadTest(unittest.TestCase):
                 CREATE TRIGGER reject_job BEFORE INSERT ON import_jobs
                 BEGIN SELECT RAISE(ABORT, 'test failure'); END;
             """)
-            with self.assertLogs("rag.app", level="ERROR"):
+            with self.assertLogs("rag.documents.upload", level="ERROR"):
                 self.assertEqual(self.upload().status_code, 500)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM documents").fetchone(), (0,))
         self.assertEqual(list((self.data_dir / "uploads" / "alice").iterdir()), [])

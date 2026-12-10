@@ -2,6 +2,12 @@
 
 完成可验收的改动、确认重要决策或遇到影响进度的问题时，在顶部加一条。记录做了什么、验证结果和下一步。有相关提交、PR 或问题时附链接。
 
+## 2026-12-10 · 拆分 RAG 的文档保存模块
+
+- **已完成**　将 PDF 校验、原件保存和导入任务登记移入 `rag/documents/upload.py`。FastAPI 入口继续管理配置、鉴权和路由。Docker 镜像和 Compose 统一使用 `rag.app:create_app` 启动。
+- **已验证**　5 项上传测试通过，两套 Compose 配置通过校验。按 Dockerfile 的文件布局验证了应用导入和健康检查接口。
+- **下一步**　实现 PDF 按页解析，由 `rag/ingestion/` 处理 `pending` 任务。
+
 ## 2026-12-09 · 在个人服务器部署上传功能
 
 - **已部署**　通过阿里云 Workbench 在 `/opt/ritrova` 部署提交 `311aaba`，用 Docker Compose 启动 Web 和 RAG。前端镜像通过 Debian 官方软件源安装 Nginx，绕开了该环境的 Docker Hub 拉取超时。
