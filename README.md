@@ -39,13 +39,13 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory web
 ## 服务架构
 
 - **Web 前端。** 正式界面采用 React，可独立打包和发布，提供对话、导入进度和引用预览。常规问答和资料管理调用 RAG 服务，跨文件任务交给 Agent 服务。当前上传页使用原生 HTML、CSS 和 JavaScript，用于验证上传和入库流程。
-- **RAG 服务。** 通过 FastAPI 提供接口，负责文档导入、索引更新、检索问答和原文引用，统一管理 SQLite、Milvus Lite 和原始文件目录。
+- **RAG 服务。** 通过 FastAPI 提供接口，负责文档导入、索引更新、检索问答和原文引用。首版使用 PostgreSQL、Milvus 和原始文件目录。
 - **Agent 服务。** 负责拆解与编排跨文件任务。通过内部 API 调用 RAG 服务的资料搜索、原文读取和文件列表工具，汇总结果并附上出处。
 
 ## RAG 技术方案
 
-- **文档处理与索引。** 导入时先登记文档和任务状态，再解析文件、切分文本和生成向量。Markdown 按章节切分，PDF 按页提取，扫描件后续接入 OCR。导入失败后可重试，文件修改或删除后同步更新索引。
-- **检索与问答。** 用 BGE-M3 生成向量，结合 Milvus Lite 向量召回和 SQLite 关键词检索，通过 RRF 融合候选，再用 BGE Reranker 重排。根据片段 ID 读取当前版本的原文和出处，生成带引用的回答。证据不足时说明没查到。
+- **文档处理与索引。** 在 PostgreSQL 登记文档和导入任务，异步解析、切分和生成向量，再写入 Milvus。Markdown 按章节切分，PDF 按页提取，扫描件后续接入 OCR。新版本索引就绪后切换当前版本。文档删除后立即停止返回相关引用，后台清理旧索引并重试失败的清理任务。
+- **检索与问答。** 用 BGE-M3 生成向量，先在 Milvus 按调用用户的资料范围召回片段，再到 PostgreSQL 复核权限和当前文档版本，读回原文和出处。后续加入关键词检索和 RRF 融合，使用样例验证 BGE Reranker 的重排效果。证据不足时说明没查到。
 
 ## 部署
 
@@ -74,12 +74,12 @@ docker build -t ritrova-rag ./rag
 - **前端镜像**由 Nginx 提供静态文件。将部署版 `config.json` 挂载到 `/usr/share/nginx/html/config.json`，其中 `apiBaseUrl` 填浏览器可访问的后端 HTTPS 地址。
 - **后端镜像**在容器内监听 `8000`。将独立的 `config.server.ini` 挂载到 `/etc/ritrova/config.ini`，并将持久卷挂到其中的 `data_dir`。当前端和后端使用不同来源时，在 `[server]` 的 `web_origins` 填允许的前端来源。
 
-首版计划使用 Docker Compose 将 Web、RAG 和 Agent 作为三个独立容器部署到同一台自托管 Linux 服务器。RAG 服务单进程运行，持久化原始文件、SQLite 数据库和 Milvus Lite 索引。
+首版计划通过 Docker Compose 部署 Web、RAG 和 Agent，RAG 在内部网络上连接 PostgreSQL 和 Milvus。PostgreSQL 数据、Milvus 索引和原始文件分别持久化。
 
 ## 开发路线
 
-1. **RAG 服务。** 接通本地 Markdown 和带文本层的 PDF，用 SQLite 管理文档和入库任务，用 Milvus Lite 建立向量索引，完成问答与原文引用。
-2. **邀请试用。** 接入 Web 前端和独立的 Agent 服务，完成邀请登录、按用户隔离资料和跨文件行程整理，通过 Docker Compose 部署三个组件。
+1. **RAG 服务。** 将现有 SQLite 文档和导入任务迁到 PostgreSQL，保留原文件、文档 ID 和任务 ID。接通带文本层的 PDF 和 Markdown，用 Milvus 建立向量索引，完成问答与原文引用。
+2. **邀请试用。** 接入 Web 前端和独立的 Agent 服务，完成邀请登录、按用户隔离资料和跨文件行程整理，通过 Docker Compose 部署应用服务和存储依赖。
 3. **移动端 App。** Web 版稳定后，考虑将问答和原文查看做成移动端 App，复用后端 API，并评估上架发布。
 
 具体任务和验收标准见[开发计划](docs/development-plan.md)，已完成的工作、验证结果和待解决的问题见[开发日志](docs/development-log.md)。
@@ -87,8 +87,8 @@ docker build -t ritrova-rag ./rag
 ## 数据与存储
 
 - **原始文件目录。** Markdown 和 PDF 保存在部署环境的挂载目录中。
-- **SQLite。** 保存试用账号、文档归属、文件路径、版本、入库任务状态，以及片段文本和对应的章节或页码。前端通过 API 查询导入进度，检索服务从这里读取关键词候选和引用原文。
-- **Milvus Lite。** 保存片段向量及对应的片段 ID。检索时返回相似片段，后端通过 ID 从 SQLite 读取文本和来源。文档更新或移除后，后端清理旧版本的向量。
+- **PostgreSQL。** 保存试用账号、文档归属、文件路径、版本、入库任务状态，以及片段文本和对应的章节或页码。文档是否可访问以及引用对应的当前版本以这里的记录为准。
+- **Milvus。** 保存片段向量、片段 ID 和筛选所需的字段。检索时返回候选片段，RAG 从 PostgreSQL 核对后取回文本和出处。Milvus 索引可以从已保存的片段重建。
 
 原始文件和数据库文件保存在自托管服务器上，位于 Git 仓库之外。文档管理、关键词与向量检索、原文预览都以已认证用户的资料范围为准。Agent 调用 RAG 工具时沿用发起请求的用户权限。
 
