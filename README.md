@@ -42,6 +42,12 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory web
 - **RAG 服务。** 通过 FastAPI 提供接口，负责文档导入、索引更新、检索问答和原文引用。首版使用 PostgreSQL、Milvus 和原始文件目录。
 - **Agent 服务。** 负责拆解与编排跨文件任务。通过内部 API 调用 RAG 服务的资料搜索、原文读取和文件列表工具，汇总结果并附上出处。
 
+### API 运行与后台任务
+
+RAG 和后续的 Agent 统一使用 FastAPI + Uvicorn，由 Nginx 转发请求，Docker Compose 管理容器和重启策略。首版不引入 Gunicorn。Uvicorn 的进程数根据压测结果和内存占用调整。
+
+当前 RAG 已用 Uvicorn 启动，上传接口保存原件、登记任务并返回任务 ID。后续由独立的后台 Worker 执行 PDF 解析、文本切分、向量化和索引写入。上传请求无需等待这些步骤完成。
+
 ## RAG 技术方案
 
 - **文档处理与索引。** 在 PostgreSQL 登记文档和导入任务，异步解析、切分和生成向量，再写入 Milvus。Markdown 按章节切分，PDF 按页提取，扫描件后续接入 OCR。新版本索引就绪后切换当前版本。文档删除后立即停止返回相关引用，后台清理旧索引并重试失败的清理任务。
