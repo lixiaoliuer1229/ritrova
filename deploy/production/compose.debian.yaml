@@ -1,0 +1,5 @@
+# 在根目录 compose.yaml 基础上改用 Debian 构建 Web 镜像。
+services:
+  web:
+    build:
+      dockerfile: Dockerfile.debian

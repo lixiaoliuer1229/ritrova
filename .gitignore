@@ -3,3 +3,7 @@
 /.ritrova-data/
 /config.server.ini
 __pycache__/
+
+/.ritrova-test-data/
+/users.production.yaml
+/.ritrova-run/

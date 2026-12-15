@@ -8,6 +8,8 @@ COPY app.py ./rag/
 COPY documents/ ./rag/documents/
 COPY storage/ ./rag/storage/
 
-ENV RITROVA_CONFIG=/etc/ritrova/config.ini
+COPY conf/ ./rag/conf/
+# 容器必须显式指定环境，空值会触发启动校验。
+ENV RITROVA_ENV=""
 EXPOSE 8000
 CMD ["uvicorn", "rag.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

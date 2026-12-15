@@ -1,0 +1,9 @@
+# 本地上传演示，账号仅用于开发。
+environment: development
+storage:
+  data_dir: .ritrova-data
+  max_file_mib: 20
+web_origins: ["http://127.0.0.1:3000", "http://localhost:3000"]
+users:
+  alice: ritrova-local-alice
+  bob: ritrova-local-bob

@@ -1,5 +1,6 @@
 """通过 API 验证 PDF 上传、用户隔离和存储回滚。"""
 
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -7,9 +8,11 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
 from fastapi.testclient import TestClient
 
-from rag.app import ROOT, create_app
+from rag.app import create_app
+from rag.conf.env_config import CONF, load_settings
 
 
 PDF = b"%PDF-1.4\n%%EOF\n"
@@ -22,11 +25,38 @@ class UploadTest(unittest.TestCase):
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         self.root = Path(temp_dir.name)
-        self.config = self.root / "config.ini"
-        self.settings = (ROOT / "config.ini").read_text(encoding="utf-8").replace("max_file_mib = 20", "max_file_mib = 1")
-        self.config.write_text(self.settings, encoding="utf-8")
+        env = patch.dict(os.environ, {"RITROVA_ENV": "development"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.config = self.root / "config.yaml"
         self.data_dir = self.root / ".ritrova-data"
+        self.write_config("development", self.data_dir)
         self.client = TestClient(create_app(self.config))
+
+    def write_config(self, environment, directory):
+        """复用实际环境模板，将文件和数据库隔离到临时目录。"""
+        template = CONF / environment / f"system-{environment}.yaml"
+        data = yaml.safe_load(template.read_text(encoding="utf-8"))
+        data["storage"] = {"data_dir": str(directory), "max_file_mib": 1}
+        self.config.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def test_environment_selection(self):
+        """缺省使用开发配置，测试不暴露账号，错误环境不能回退。"""
+        os.environ.pop("RITROVA_ENV")
+        self.assertEqual(load_settings().environment, "development")
+        os.environ["RITROVA_ENV"] = "testing"
+        self.assertEqual(load_settings().storage.data_dir.name, ".ritrova-test-data")
+        with self.assertRaises(ValueError):
+            create_app(self.config)
+        self.write_config("testing", self.root / "test-data")
+        self.client = TestClient(create_app(self.config))
+        self.assertEqual(self.client.get("/upload-settings").json()["demo_users"], {})
+        self.assertEqual(self.upload().status_code, 401)
+        self.assertEqual(self.upload("ritrova-testing-only").status_code, 201)
+        for invalid in ("", "prod", "../development"):
+            os.environ["RITROVA_ENV"] = invalid
+            with self.assertRaises(ValueError):
+                load_settings()
 
     def upload(self, token="ritrova-local-alice", content=PDF, filename="行程.pdf"):
         """用可覆盖的密钥、内容和文件名提交测试文件。"""
@@ -112,14 +142,16 @@ class UploadTest(unittest.TestCase):
     def test_server_profile_uses_its_own_path_and_users(self):
         """检查服务器环境使用独立配置、密钥和文件目录。"""
         server_dir = self.root / "server-data"
-        self.config.write_text(
-            self.settings.replace("profile = local", "profile = server")
-            .replace("data_dir = /var/lib/ritrova", f"data_dir = {server_dir}"), encoding="utf-8",
-        )
-        with self.assertRaisesRegex(ValueError, r"server\.users"):
+        self.write_config("production", server_dir)
+        secrets = self.root / "users.yaml"
+        os.environ.update(RITROVA_ENV="production", RITROVA_USERS_FILE=str(secrets))
+        with self.assertRaises(FileNotFoundError):
             create_app(self.config)
-        with self.config.open("a", encoding="utf-8") as config:
-            config.write(f"carol = {SERVER_TOKEN}\n")
+        for invalid in ({}, {"carol": "short"}, {"carol": SERVER_TOKEN, "bob": SERVER_TOKEN}):
+            secrets.write_text(yaml.safe_dump(invalid), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                create_app(self.config)
+        secrets.write_text(yaml.safe_dump({"carol": SERVER_TOKEN}), encoding="utf-8")
 
         self.client = TestClient(create_app(self.config))
         upload_settings = self.client.get("/upload-settings")

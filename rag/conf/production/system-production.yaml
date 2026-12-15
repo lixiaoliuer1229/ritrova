@@ -1,0 +1,6 @@
+# 生产通过 Nginx 同源访问，用户密钥由只读文件提供。
+environment: production
+storage:
+  data_dir: /var/lib/ritrova
+  max_file_mib: 20
+web_origins: []

@@ -1,0 +1,8 @@
+# 测试数据与日常开发隔离，接口不公开测试密钥。
+environment: testing
+storage:
+  data_dir: .ritrova-test-data
+  max_file_mib: 1
+web_origins: ["http://127.0.0.1:3000"]
+users:
+  tester: ritrova-testing-only

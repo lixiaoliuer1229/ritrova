@@ -1,11 +1,21 @@
 """配置并启动 RAG API，管理鉴权和上传路由。"""
 
-import configparser
 import os
-import re
+import sys
 from hmac import compare_digest
 from pathlib import Path
 from typing import Annotated
+
+# PyCharm 直接运行文件时，先用项目环境启动 Uvicorn，再由它按包名导入应用。
+# Docker 和模块导入不经过此分支。
+if __name__ == "__main__":
+    root = Path(__file__).resolve().parents[1]
+    python = root / ".venv" / "bin" / "python"
+    interpreter = str(python) if python.is_file() else sys.executable
+    os.execv(interpreter, [
+        interpreter, "-m", "uvicorn", "rag.app:create_app", "--factory",
+        "--app-dir", str(root), "--host", "127.0.0.1", "--port", "8000",
+    ])
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -19,11 +29,11 @@ from starlette.datastructures import UploadFile as FormUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
+from rag.conf import load_settings
 from rag.documents.upload import UploadedDocument, store_document
 from rag.storage.sqlite.database import initialize_database
 
 
-ROOT = Path(__file__).resolve().parent.parent
 BEARER = HTTPBearer(auto_error=False)
 
 
@@ -35,43 +45,21 @@ class UploadSettings(BaseModel):
 
 def create_app(config_file=None):
     """从指定配置构建应用，并初始化当前环境的数据库。"""
-    config_path = Path(config_file or os.environ.get("RITROVA_CONFIG") or ROOT / "config.ini").resolve()
-    settings = configparser.ConfigParser(interpolation=None)
-    settings.optionxform = str
-    with config_path.open(encoding="utf-8") as config:
-        settings.read_file(config)
-
-    profile = settings["app"]["profile"]
-    if profile not in {"local", "server"}:
-        raise ValueError("profile 必须是 local 或 server")
-    max_file_mib = settings["app"].getint("max_file_mib")
-    if max_file_mib < 1:
-        raise ValueError("max_file_mib 必须是正整数")
-
-    users = dict(settings[f"{profile}.users"])
-    if not users or any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", user) for user in users):
-        raise ValueError(f"请在 [{profile}.users] 配置用户，用户 ID 只能使用小写字母、数字、连字符和下划线")
-    minimum_length = 32 if profile == "server" else 1
-    if len(set(users.values())) != len(users) or any(
-        not re.fullmatch(r"[A-Za-z0-9_-]+", token) or len(token) < minimum_length
-        for token in users.values()
-    ):
-        raise ValueError(f"[{profile}.users] 的密钥必须互不相同，长度至少为 {minimum_length} 个字符，可使用字母、数字、连字符和下划线")
-
-    data_dir = (config_path.parent / settings[profile]["data_dir"]).resolve()
+    settings = load_settings(config_file)
+    max_file_mib = settings.storage.max_file_mib
+    users = settings.users
+    data_dir = settings.storage.data_dir
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = data_dir / "ritrova.sqlite3"
     initialize_database(database)
 
     max_file_bytes = max_file_mib * 1024 * 1024
     max_size_message = f"文件大小不能超过 {max_file_mib} MB。"
-    local_origins = "http://127.0.0.1:3000, http://localhost:3000"
-    web_origins = settings[profile].get("web_origins", local_origins if profile == "local" else "")
     app = FastAPI(title="Ritrova RAG API")
     app.add_middleware(RequestBodyLimitMiddleware, max_body_size=max_file_bytes + 64 * 1024)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[origin.strip() for origin in web_origins.split(",") if origin.strip()],
+        allow_origins=settings.web_origins,
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
     )
@@ -80,7 +68,7 @@ def create_app(config_file=None):
     async def upload_settings(response: Response) -> UploadSettings:
         # 演示用户只在本地提供，响应中可能包含本地测试密钥。
         response.headers["Cache-Control"] = "no-store"
-        return UploadSettings(max_file_mib=max_file_mib, demo_users=users if profile == "local" else {})
+        return UploadSettings(max_file_mib=max_file_mib, demo_users=users if settings.environment == "development" else {})
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, error: StarletteHTTPException):
