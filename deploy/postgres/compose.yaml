@@ -1,0 +1,26 @@
+# 与 Ritrova 共用项目网络，独立保存数据库和管理员凭据。
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=20", "-c", "work_mem=1MB"]
+    environment:
+      POSTGRES_DB: ritrova
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "ritrova"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+secrets:
+  postgres_password:
+    file: ./postgres.password
+
+volumes:
+  postgres-data:

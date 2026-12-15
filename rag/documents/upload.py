@@ -1,6 +1,14 @@
 """验证 PDF 并协调原件落盘、文档登记和导入任务创建。"""
 
 import logging
+from functools import partial
+
+from anyio import from_thread
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
+from rag.documents.service import register
+from rag.storage.postgres.transaction import transaction
+from rag.storage.postgres.dao.user_dao import active_user
 import os
 from pathlib import Path
 from shutil import copyfileobj
@@ -26,12 +34,21 @@ class UploadedDocument(BaseModel):
     user_id: str
 
 
+async def publish_postgres(engine, staging, destination, fields):
+    """在 API 事件循环内写库，提交不确定时保留已发布原件供核对。"""
+    async with transaction(engine) as session:
+        if not await active_user(session, fields["owner_id"]):
+            raise HTTPException(403, "账号不可用。")
+        await register(session, **fields)
+        staging.replace(destination)
+
+
 def store_document(
     upload: UploadFile,
     owner: str,
     *,
     data_dir: Path,
-    database: Path,
+    database: Path | AsyncEngine,
     max_file_bytes: int,
     max_size_message: str,
 ) -> UploadedDocument:
@@ -57,18 +74,22 @@ def store_document(
         with NamedTemporaryFile(dir=destination.parent, delete=False) as staging:
             staging_path = Path(staging.name)
             copyfileobj(upload.file, staging)
-        with register_pending_import(
-            database,
+        fields = dict(
             document_id=document_id,
             owner_id=owner,
             filename=filename,
             relative_path=relative_path.as_posix(),
             size_bytes=size,
             job_id=job_id,
-        ):
-            staging_path.replace(destination)
-            published = True
-    except (OSError, DatabaseWriteError) as error:
+        )
+        if isinstance(database, AsyncEngine):
+            # 文件复制在线程池中完成，异步连接必须在创建它的事件循环中使用。
+            from_thread.run(partial(publish_postgres, database, staging_path, destination, fields))
+        else:
+            with register_pending_import(database, **fields):
+                staging_path.replace(destination)
+                published = True
+    except (OSError, DatabaseWriteError, SQLAlchemyError, TimeoutError) as error:
         if published:
             destination.unlink(missing_ok=True)
         LOGGER.exception("Could not store document %s", document_id)

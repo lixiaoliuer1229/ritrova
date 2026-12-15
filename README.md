@@ -32,7 +32,7 @@ python3 -m venv .venv
 
 ## 开发路线
 
-1. **RAG 服务。** 将现有 SQLite 文档和导入任务迁到 PostgreSQL，保留原文件、文档 ID 和任务 ID。接通带文本层的 PDF 和 Markdown，用 Milvus 建立向量索引，完成问答与原文引用。
+1. **RAG 服务。** 服务器已将上传与导入任务迁到 PostgreSQL，本地默认仍用 SQLite。接通带文本层的 PDF 和 Markdown，用 Milvus 建立向量索引，完成问答与原文引用。
 2. **邀请试用。** 接入 Web 前端和独立的 Agent 服务，完成邀请登录、按用户隔离资料和跨文件行程整理，通过 Docker Compose 部署应用服务和存储依赖。
 3. **移动端 App。** Web 版稳定后，考虑将问答和原文查看做成移动端 App，复用后端 API，并评估上架发布。
 

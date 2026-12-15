@@ -2,9 +2,7 @@
 
 import os
 import sys
-from hmac import compare_digest
 from pathlib import Path
-from typing import Annotated
 
 # PyCharm 直接运行文件时，先用项目环境启动 Uvicorn，再由它按包名导入应用。
 # Docker 和模块导入不经过此分支。
@@ -17,24 +15,23 @@ if __name__ == "__main__":
         "--app-dir", str(root), "--host", "127.0.0.1", "--port", "8000",
     ])
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.concurrency import run_in_threadpool
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request
+from sqlalchemy import text
+from rag.documents.routes import install_routes
+from rag.storage.postgres.connection import create_engine
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
-from starlette.datastructures import UploadFile as FormUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from rag.conf import load_settings
-from rag.documents.upload import UploadedDocument, store_document
 from rag.storage.sqlite.database import initialize_database
 
 
-BEARER = HTTPBearer(auto_error=False)
 
 
 # 提供上传限制和仅本地环境可见的演示用户。
@@ -50,12 +47,29 @@ def create_app(config_file=None):
     users = settings.users
     data_dir = settings.storage.data_dir
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    database = data_dir / "ritrova.sqlite3"
-    initialize_database(database)
+    backend = os.getenv("RITROVA_STORAGE", "sqlite")
+    if backend not in {"sqlite", "postgres"}:
+        raise ValueError("未知存储类型")
+    engine = create_engine() if backend == "postgres" else None
+    database = engine if engine is not None else data_dir / "ritrova.sqlite3"
+    if engine is None:
+        initialize_database(database)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        """启动时验证 PostgreSQL 表可读，连接失败禁止回退 SQLite。"""
+        try:
+            if engine is not None:
+                async with engine.connect() as conn:
+                    await conn.execute(text("SELECT id FROM import_jobs LIMIT 0"))
+            yield
+        finally:
+            if engine is not None:
+                await engine.dispose()
 
     max_file_bytes = max_file_mib * 1024 * 1024
     max_size_message = f"文件大小不能超过 {max_file_mib} MB。"
-    app = FastAPI(title="Ritrova RAG API")
+    app = FastAPI(title="Ritrova RAG API", lifespan=lifespan)
     app.add_middleware(RequestBodyLimitMiddleware, max_body_size=max_file_bytes + 64 * 1024)
     app.add_middleware(
         CORSMiddleware,
@@ -83,41 +97,5 @@ def create_app(config_file=None):
             return JSONResponse({"error": "请选择一个 PDF 文件。"}, status_code=400)
         return await request_validation_exception_handler(request, error)
 
-    async def authenticated_user(
-        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(BEARER)],
-    ) -> str:
-        """验证 Bearer 密钥并返回后端认定的文档所有者。"""
-        if credentials:
-            token = credentials.credentials.encode()
-            for user, secret in users.items():
-                if compare_digest(secret.encode(), token):
-                    return user
-        raise HTTPException(401, "请输入有效的上传密钥。", headers={"WWW-Authenticate": "Bearer"})
-
-    @app.post("/documents", status_code=201, responses={
-        400: {"description": "缺少文件或上传格式无效"},
-        401: {"description": "上传密钥无效"},
-        413: {"description": "文件超出大小上限"},
-        415: {"description": "文件类型无效"},
-    })
-    async def upload_document(
-        request: Request,
-        file: Annotated[UploadFile, File(description="单个 PDF 文件")],
-        owner: Annotated[str, Depends(authenticated_user)],
-    ) -> UploadedDocument:
-        # 确认表单只包含一个文件，再把同步文件和数据库操作交给线程池。
-        form = await request.form()
-        if not file.filename or sum(isinstance(value, FormUploadFile) for _, value in form.multi_items()) != 1:
-            raise HTTPException(400, "请选择一个 PDF 文件。")
-
-        return await run_in_threadpool(
-            store_document,
-            file,
-            owner,
-            data_dir=data_dir,
-            database=database,
-            max_file_bytes=max_file_bytes,
-            max_size_message=max_size_message,
-        )
-
+    upload_document = install_routes(app, users, database, data_dir, max_file_bytes, max_size_message)
     return app

@@ -1,10 +1,10 @@
 # 数据存储
 
-当前上传原型在 SQLite 中维护 documents 和 import_jobs。上传成功时原件已保存，任务处于 pending。推广到 PostgreSQL 前，需要验证重复迁移不会新增记录，文件路径、归属及两类 ID 保持不变。
+上传支持 SQLite 与 PostgreSQL 两种配置。上传成功时原件已保存，任务处于 pending。推广到 PostgreSQL 前，需要验证重复迁移不会新增记录，文件路径、归属及两类 ID 保持不变。
 
 ## PostgreSQL 模块分工
 
-[技术决策](../decisions/005-postgres-data-access.md)已确认。以下文件仅预留职责，尚未创建数据库表。
+[技术决策](../decisions/005-postgres-data-access.md)已确认。初始表已创建，DAO 尚待接入。
 
 | rag/storage/postgres/ 下的路径 | 职责 |
 | --- | --- |

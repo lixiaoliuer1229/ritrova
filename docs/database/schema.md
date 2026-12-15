@@ -1,6 +1,6 @@
 # PostgreSQL 首版业务表设计
 
-设计稿，尚未执行 DDL。表结构由后续 Alembic 迁移创建。以下字段默认非空，时间均为 timestamptz，创建时间默认 now()。保留旧文档、任务 ID 的原始文本，避免转换 UUID 时改变 API 返回格式或文件路径。
+Alembic 初始版本 0001 已建表。上传服务按 RITROVA_STORAGE 选择存储。以下字段默认非空，时间均为 timestamptz，创建时间默认 now()。保留旧文档、任务 ID 的原始文本，避免转换 UUID 时改变 API 返回格式或文件路径。
 
 ## 1. users · 账号
 

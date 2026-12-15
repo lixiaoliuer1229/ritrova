@@ -1,0 +1,15 @@
+# 仅在完成历史迁移后启用。使用内网地址和独立的非管理员凭据。
+services:
+  rag:
+    environment:
+      RITROVA_STORAGE: postgres
+      RITROVA_PG_HOST: postgres
+      RITROVA_PG_PASSWORD_FILE: /run/secrets/pg_app
+    secrets:
+      - pg_app
+    depends_on:
+      postgres:
+        condition: service_healthy
+secrets:
+  pg_app:
+    file: ./postgres-app.password

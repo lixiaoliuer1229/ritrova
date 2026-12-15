@@ -7,3 +7,6 @@ __pycache__/
 /.ritrova-test-data/
 /users.production.yaml
 /.ritrova-run/
+/postgres.password
+/postgres-app.password
+/.env

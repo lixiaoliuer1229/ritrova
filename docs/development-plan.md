@@ -10,8 +10,8 @@
 - [ ] **2. 接通 RAG 的存储依赖。** 在 `rag/storage/postgres/` 接入 PostgreSQL，迁移现有 SQLite 文档和导入任务。保留原文件、归属、文档 ID 和任务 ID。验收时新旧上传记录都可读取，重复执行迁移不会生成重复记录。核对目标 Linux 环境能连通 Milvus 和模型 API。
   - [x] 确认[数据库访问方案](decisions/005-postgres-data-access.md)，预留 DAO、模型、连接、事务和迁移目录。
   - [x] 编写[六张业务表设计](database/schema.md)，定义旧数据映射和约束。实际数据核对留到迁移验收。
-  - [ ] 启动本地 PostgreSQL，接入 SQLAlchemy 2.x 与 asyncpg，初始化 Alembic 并验证空库升级。
-  - [ ] 实现 DAO、上传事务和 SQLite 搬迁工具。使用真实 PostgreSQL 验证重复迁移、上传回滚和用户隔离，再切换后端。
+  - [x] 启动本地 PostgreSQL，接入 SQLAlchemy 2.x 与 asyncpg，初始化 Alembic 并验证空库升级。
+  - [x] 实现 DAO、上传事务和 SQLite 搬迁工具。使用真实 PostgreSQL 验证重复迁移、上传回滚和用户隔离，再切换后端。
   - [ ] 验证 Milvus 连接和模型 API 可用性。
 - [ ] **3. 导入并解析 PDF。** 由独立的后台 Worker 调用 `rag/ingestion/` 处理待导入任务，按页提取文本，在 PostgreSQL 保存片段原文及出处。本地开发先用固定测试用户。验收时暂停 Worker，上传仍能返回任务 ID。启动 Worker 后能读出第 2 页原文，损坏的 PDF 会记录失败原因。
 - [ ] **4. 建立向量索引。** 后台 Worker 调用 Embedding API，把向量、片段 ID 和用户过滤字段写入 Milvus。验收时搜索起飞时间能找到正确片段，RAG 在 PostgreSQL 复核权限和文档版本后读回文件名和页码。
